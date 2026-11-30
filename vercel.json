@@ -1,0 +1,22 @@
+{
+  "services": {
+    "app": {
+      "root": "app/",
+      "framework": "vite"
+    },
+    "python_backend": {
+      "root": "python_backend/",
+      "entrypoint": "main:app"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": { "service": "python_backend" }
+    },
+    {
+      "source": "/(.*)",
+      "destination": { "service": "app" }
+    }
+  ]
+}
