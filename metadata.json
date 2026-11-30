@@ -1,0 +1,8 @@
+{
+  "name": "Nyay Mitra",
+  "description": "Multilingual citizen legal guideline portal, FIR & legal notice PDF builder, AI law predictor, and Odisha District Court legal aid case triage & dynamic cause-list scheduler.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: "Mukta", "Noto Sans Oriya", system-ui, -apple-system, sans-serif;
+    background-color: #FBF7F0;
+    background-image: radial-gradient(#E9DFCF 1.2px, transparent 1.2px);
+    background-size: 24px 24px;
+    color: #18181B;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Fraunces", Georgia, serif;
+  }
+
+  code, pre, .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.headline-balance {
+  text-wrap: balance;
+}

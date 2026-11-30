@@ -1,0 +1,188 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        ('firebase' in request.auth.token && request.auth.token.firebase.sign_in_provider == 'phone' && 'phone_number' in request.auth.token && request.auth.token.phone_number is string)
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredLanguage', 'district', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'preferredLanguage', 'district', 'phone', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.preferredLanguage in ['en', 'hi', 'or']
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
+        && data.role in ['citizen', 'volunteer']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHistoryItem(data, userId) {
+      return data.keys().hasAll(['uid', 'type', 'title', 'summary', 'category', 'district', 'referenceNumber', 'urgency', 'sections', 'detailsText', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'type', 'title', 'summary', 'category', 'district', 'referenceNumber', 'urgency', 'sections', 'detailsText', 'createdAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.type in ['prediction', 'fir', 'notice', 'triage']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && data.referenceNumber is string && data.referenceNumber.size() >= 1 && data.referenceNumber.size() <= 64
+        && data.urgency in ['critical', 'high', 'standard']
+        && data.sections is list && data.sections.size() <= 10
+        && (data.sections.size() == 0 || (data.sections[0] is string && data.sections[0].size() <= 120))
+        && data.detailsText is string && data.detailsText.size() <= 5000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFirSubmission(data) {
+      return data.keys().hasAll(['uid', 'referenceNumber', 'complainantName', 'complainantContact', 'district', 'policeStation', 'incidentDate', 'incidentPlace', 'suspectDetails', 'offenceCategory', 'narrative', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'referenceNumber', 'complainantName', 'complainantContact', 'district', 'policeStation', 'incidentDate', 'incidentPlace', 'suspectDetails', 'offenceCategory', 'narrative', 'status', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && data.referenceNumber is string && data.referenceNumber.size() >= 4 && data.referenceNumber.size() <= 64
+        && data.complainantName is string && data.complainantName.size() >= 2 && data.complainantName.size() <= 120
+        && data.complainantContact is string && data.complainantContact.size() >= 6 && data.complainantContact.size() <= 80
+        && data.district is string && data.district.size() >= 2 && data.district.size() <= 80
+        && data.policeStation is string && data.policeStation.size() >= 2 && data.policeStation.size() <= 120
+        && data.incidentDate is string && data.incidentDate.size() >= 4 && data.incidentDate.size() <= 40
+        && data.incidentPlace is string && data.incidentPlace.size() >= 2 && data.incidentPlace.size() <= 200
+        && data.suspectDetails is string && data.suspectDetails.size() <= 400
+        && data.offenceCategory is string && data.offenceCategory.size() >= 2 && data.offenceCategory.size() <= 80
+        && data.narrative is string && data.narrative.size() >= 10 && data.narrative.size() <= 4000
+        && data.status in ['draft', 'submitted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourtCase(data) {
+      return data.keys().hasAll(['uid', 'caseNumber', 'title', 'district', 'courtHall', 'caseCategory', 'urgencyLevel', 'vulnerableGroup', 'durationMinutes', 'scheduledSlot', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'caseNumber', 'title', 'district', 'courtHall', 'caseCategory', 'urgencyLevel', 'vulnerableGroup', 'durationMinutes', 'scheduledSlot', 'status', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && data.caseNumber is string && data.caseNumber.size() >= 3 && data.caseNumber.size() <= 64
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.district is string && data.district.size() >= 2 && data.district.size() <= 80
+        && data.courtHall is string && data.courtHall.size() <= 80
+        && data.caseCategory is string && data.caseCategory.size() >= 2 && data.caseCategory.size() <= 80
+        && data.urgencyLevel in ['critical', 'high', 'standard']
+        && data.vulnerableGroup in ['women', 'senior', 'custody', 'general']
+        && data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 180
+        && data.scheduledSlot is string && data.scheduledSlot.size() <= 64
+        && data.status in ['queued', 'scheduled', 'heard']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Users Collection (PII protected to owner only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'district', 'phone', 'role', 'updatedAt']);
+      allow delete: if false;
+
+      // User History Subcollection (Master Gate checks parent user document exists)
+      match /history/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(historyId)
+          && isOwner(userId)
+          && isValidHistoryItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+      }
+    }
+
+    // FIR Submissions Collection
+    match /firSubmissions/{firId} {
+      allow get: if isValidId(firId) && isVerifiedUser() && existing().uid == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isValidId(firId)
+        && isVerifiedUser()
+        && isValidFirSubmission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(firId)
+        && isVerifiedUser()
+        && isValidFirSubmission(incoming())
+        && existing().uid == request.auth.uid
+        && existing().status != 'submitted'
+        && incoming().uid == existing().uid
+        && incoming().referenceNumber == existing().referenceNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'draft' && incoming().diff(existing()).affectedKeys().hasOnly(['complainantName', 'complainantContact', 'district', 'policeStation', 'incidentDate', 'incidentPlace', 'suspectDetails', 'offenceCategory', 'narrative', 'updatedAt']))
+          || (incoming().status == 'submitted' && incoming().diff(existing()).affectedKeys().hasOnly(['complainantName', 'complainantContact', 'district', 'policeStation', 'incidentDate', 'incidentPlace', 'suspectDetails', 'offenceCategory', 'narrative', 'status', 'updatedAt']))
+        );
+      allow delete: if isValidId(firId) && isVerifiedUser() && existing().uid == request.auth.uid && existing().status == 'draft';
+    }
+
+    // Odisha District Court Legal Aid Triage Cases
+    match /courtCases/{caseId} {
+      allow get: if isValidId(caseId) && isVerifiedUser() && existing().uid == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isValidId(caseId)
+        && isVerifiedUser()
+        && isValidCourtCase(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(caseId)
+        && isVerifiedUser()
+        && isValidCourtCase(incoming())
+        && existing().uid == request.auth.uid
+        && existing().status != 'heard'
+        && incoming().uid == existing().uid
+        && incoming().caseNumber == existing().caseNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['courtHall', 'scheduledSlot', 'status', 'updatedAt']) && incoming().status in ['queued', 'scheduled'])
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['courtHall', 'scheduledSlot', 'status', 'updatedAt']) && incoming().status == 'heard')
+        );
+      allow delete: if isValidId(caseId) && isVerifiedUser() && existing().uid == request.auth.uid && existing().status != 'heard';
+    }
+  }
+}
