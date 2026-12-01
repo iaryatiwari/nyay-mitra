@@ -23,6 +23,13 @@ from google.genai import types
 
 app = FastAPI(title="Nyay Mitra Legal NLP API", version="1.0.0")
 
+
+@app.exception_handler(HTTPException)
+async def http_exception_as_api_error(_request: Request, exc: HTTPException):
+    # The web client reads `error`; FastAPI's default `detail` field was hidden
+    # behind a generic “AI cannot analyze” message.
+    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
 IS_HOSTED = bool(os.getenv("VERCEL")) or os.getenv("NODE_ENV") == "production"
 ADMIN_EMAIL = (os.getenv("ADMIN_EMAIL") or ("" if IS_HOSTED else "admin@nyaymitra.in")).strip().lower()
 ADMIN_PASSWORD = (os.getenv("ADMIN_PASSWORD") or ("" if IS_HOSTED else "nyayadmin2026")).strip()
@@ -140,11 +147,19 @@ Always follow this 5-part format:
 5. Official sources and legal disclaimer
 Never confuse old IPC/CrPC/Evidence Act numbers with BNS/BNSS/BSA 2023, and never invent facts, sections, or citations."""
 
+TRIAGE_SYSTEM_PROMPT = """You classify Indian legal-aid situations and explain possible next steps. Be cautious, distinguish facts from possibilities, and never invent legal provisions or claim certainty. Follow the requested output schema exactly. Legal information is general guidance, not legal advice."""
+
+
+def language_name(code: str) -> str:
+    return {"en": "English", "hi": "Hindi", "or": "Odia", "auto": "the language used by the citizen"}.get(code, code)
+
 
 class ClassifyRequest(BaseModel):
     situation: str
     language: str = "auto"
     district: str = "Khordha (Bhubaneswar)"
+    imageBase64: str | None = None
+    imageMimeType: str | None = None
 
 
 class ChatMessage(BaseModel):
@@ -158,6 +173,14 @@ class ChatRequest(BaseModel):
     district: str = "Khordha (Bhubaneswar)"
 
 
+class PolishRequest(BaseModel):
+    docType: str = "fir"
+    category: str = ""
+    templateType: str = "fir"
+    details: str
+    language: str = "en"
+
+
 def get_client():
     # ADD YOUR GEMINI API KEY in a local .env file or environment variable named GEMINI_API_KEY
     api_key = os.getenv("GEMINI_API_KEY")
@@ -169,7 +192,8 @@ def get_client():
     return genai.Client(api_key=api_key)
 
 
-def call_gemini(client, contents: str, config: types.GenerateContentConfig):
+def call_gemini(client, contents: Any, config: types.GenerateContentConfig):
+    last_error = None
     for model_name in (PRIMARY_MODEL, FALLBACK_MODEL):
         try:
             return client.models.generate_content(
@@ -179,7 +203,17 @@ def call_gemini(client, contents: str, config: types.GenerateContentConfig):
             )
         except Exception as exc:
             last_error = exc
-    raise HTTPException(status_code=502, detail=f"AI request failed: {last_error}")
+    code = getattr(last_error, "code", None)
+    message = str(getattr(last_error, "message", "") or last_error or "").lower()
+    if code in (401, 403) or "api key" in message or "permission" in message or "unauthorized" in message:
+        detail = "Gemini rejected the API key. Check GEMINI_API_KEY in this deployment's environment settings."
+    elif code == 429 or "quota" in message or "rate limit" in message or "resource_exhausted" in message:
+        detail = "The AI service is temporarily rate-limited. Please wait a little and try again."
+    elif code == 404 or "not found" in message or "unsupported model" in message:
+        detail = "The configured Gemini models are unavailable to this API key. Update the model names in the backend."
+    else:
+        detail = "The AI service could not complete the request. Please try again shortly."
+    raise HTTPException(status_code=502, detail=detail)
 
 
 @app.post("/api/admin/login")
@@ -322,26 +356,83 @@ def delete_admin_case(case_id: str, request: Request):
 
 
 @app.post("/api/classify")
+@app.post("/api/predict-laws")
 def classify_situation(payload: ClassifyRequest):
-    if not payload.situation.strip():
-        raise HTTPException(status_code=400, detail="Please describe the legal situation.")
+    situation = payload.situation.strip()
+    if not situation and not payload.imageBase64:
+        raise HTTPException(status_code=400, detail="Please describe your situation or attach a document image.")
+    image_part = None
+    if payload.imageBase64:
+        mime = (payload.imageMimeType or "image/jpeg").lower()
+        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            raise HTTPException(status_code=400, detail="Use a JPEG, PNG, WEBP, or GIF image.")
+        try:
+            raw_image = base64.b64decode(payload.imageBase64, validate=True)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="The attached image could not be read. Please upload it again.")
+        if not raw_image or len(raw_image) > 4 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="The image must be smaller than 4 MB.")
+        image_part = types.Part.from_bytes(data=raw_image, mime_type=mime)
 
-    client = get_client()
-    prompt = (
-        f"Classify this Indian citizen legal situation and list applicable BNS/BNSS/BSA or civil laws.\n"
-        f"District: {payload.district}\nLanguage: {payload.language}\n"
-        f"Situation: {payload.situation}"
-    )
-
+    schema = {
+        "type": "object",
+        "properties": {
+            "category": {"type": "string"},
+            "urgency": {"type": "string", "enum": ["critical", "high", "standard"]},
+            "summary": {"type": "string"},
+            "recommendedForum": {"type": "string"},
+            "estimatedHearingMinutes": {"type": "integer"},
+            "extractedText": {"type": "string"},
+            "predictedLaws": {"type": "array", "items": {"type": "object", "properties": {
+                "act": {"type": "string"}, "section": {"type": "string"},
+                "title": {"type": "string"}, "explanation": {"type": "string"},
+            }, "required": ["act", "section", "title", "explanation"]}},
+            "nextSteps": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["category", "urgency", "summary", "recommendedForum", "estimatedHearingMinutes", "extractedText", "predictedLaws", "nextSteps"],
+    }
+    prompt = f"""Analyze this Indian legal-aid situation for a citizen in Odisha. Write all user-facing text in {language_name(payload.language)}; district: {payload.district}.
+Situation: {situation or "No description supplied; inspect the image."}
+Return a cautious, plain-language assessment as JSON matching the schema. Include up to four potentially relevant laws with accurate act and section names; if uncertain, say so instead of guessing. Set urgency to critical, high, or standard. Set hearing minutes between 15 and 60. Include practical next steps and a brief disclaimer that this is general information, not legal advice. If there is an image, transcribe its readable text into extractedText and base your analysis on it; otherwise extractedText must be empty."""
+    parts = ([image_part] if image_part else []) + [types.Part.from_text(text=prompt)]
     response = call_gemini(
-        client,
-        prompt,
+        get_client(), parts,
         types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
+            system_instruction=TRIAGE_SYSTEM_PROMPT,
             response_mime_type="application/json",
+            response_schema=schema,
         ),
     )
-    return {"classification": response.text}
+    try:
+        result = json.loads(response.text or "")
+    except (TypeError, json.JSONDecodeError):
+        raise HTTPException(status_code=502, detail="The AI returned an unreadable result. Please try again.")
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="The AI returned an invalid result. Please try again.")
+    result.setdefault("extractedText", "")
+    result.setdefault("predictedLaws", [])
+    result.setdefault("nextSteps", [])
+    return result
+
+
+@app.post("/api/polish-document")
+def polish_document(payload: PolishRequest):
+    details = payload.details.strip()
+    if not details:
+        raise HTTPException(status_code=400, detail="Please provide incident or dispute details to draft.")
+    doc_type = "legal notice" if payload.docType == "notice" else "police complaint / FIR under BNSS 2023"
+    prompt = f"""Draft only a chronological statement of facts for an Indian {doc_type}.
+Write in {language_name(payload.language)}. Category: {payload.category or "general"}.
+Use only facts supplied below. Do not invent dates, amounts, events, witnesses, or legal claims. Use plain text paragraphs and clearly label any missing information as something the user should fill in. This is a draft for review, not legal advice.
+Citizen notes:
+{details}"""
+    response = call_gemini(get_client(), prompt, types.GenerateContentConfig(
+        system_instruction="You draft clear legal documents using only user-provided facts. Never invent details or legal conclusions."
+    ))
+    draft = (response.text or "").strip()
+    if not draft:
+        raise HTTPException(status_code=502, detail="The AI returned an empty draft. Please try again.")
+    return {"draftedText": draft}
 
 
 @app.post("/api/chat")
